@@ -1,0 +1,3 @@
+[submodule "vendor/iA-Fonts"]
+	path = vendor/iA-Fonts
+	url = git@github.com:iaolo/iA-Fonts.git

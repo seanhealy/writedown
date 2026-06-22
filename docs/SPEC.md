@@ -266,6 +266,12 @@ Planned changes (to be made _after_ this spec is committed):
   `.md` files as plain notes, and **promote** `foo.md` into a `Foo.textbundle/`
   (with `text.md` + `info.json` + `assets/`) automatically the first time an
   asset is attached.
+- **MCP server** — an MCP server that lets external clients read and edit notes.
+  Because it is headless, it cannot use the browser JWT-cookie session, so it
+  needs **persistent server-side credential storage** (MCP credential → GitHub
+  user/installation, plus a refresh token to mint installation tokens without a
+  browser round-trip). This is the first feature that genuinely reintroduces a
+  database; design the credential model before the storage.
 - **Document index cache** — a database-backed index if listing from GitHub
   becomes slow at scale.
 - **Additional login providers** — Auth.js supports more if non-GitHub identity

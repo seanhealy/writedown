@@ -15,18 +15,21 @@ notices.
 
 A distraction-free, iA Writer–style markdown editor. Every project is a real git
 repository on GitHub; every save is a commit. **The user's GitHub repo is the
-single source of truth — there is no app-owned database.**
+single source of truth — content is never copied into an app database.**
 
 Read `docs/SPEC.md` before changing architecture. Key constraints:
 
 - Content (markdown + assets) lives in git. Never duplicate it into a database.
-- Identity and tokens live in an encrypted JWT session cookie. No database.
+- Browser identity and tokens live in an encrypted JWT session cookie — no
+  session database.
 - The client holds transient editor state only.
 - All git access goes through the **`GitBackend`** seam — never call GitHub
   directly from routes or components.
 
-If a feature seems to need a database, stop and re-read the spec — it's almost
-certainly an additive change to defer, not a precondition.
+The database is reserved for **server-side state that has no browser session** —
+the first case is the upcoming MCP credential store (see `docs/SPEC.md`). It is
+never a home for content. If a feature seems to need the database for content or
+identity, re-read the spec first.
 
 ## Tech Stack
 
@@ -62,6 +65,17 @@ src/
 - Share across pages → `src/app/components/`. Scoped to one page or parent →
   colocated `components/` dir.
 
+## Database & Repository Pattern
+
+Only for server-side state (e.g. the MCP credential store), never content.
+
+- Route every database interaction through a **repository** in
+  `src/db/repositories/`. Never import `db` directly in routes or components.
+- Scope each repository to one domain (e.g. `CredentialRepository`).
+- Use **UUIDs** for primary keys — never sequential/guessable ids.
+- Define tables in `src/db/schema.ts` with Drizzle's schema API.
+- After a schema change: `npm run db:generate`, then `npm run db:migrate`.
+
 ## Coding Conventions
 
 - **Indent:** tabs. **Line width:** 80 columns.
@@ -87,14 +101,18 @@ See `docs/TESTING.md`.
 
 ## Commands
 
-| Command              | Description                      |
-| -------------------- | -------------------------------- |
-| `npm run dev`        | Start dev server                 |
-| `npm run build`      | Production build                 |
-| `npm run start`      | Start production server          |
-| `npm run verify`     | Run tests + lint:fix + typecheck |
-| `npm run test`       | Run tests once                   |
-| `npm run test:watch` | Run tests in watch mode          |
+| Command               | Description                      |
+| --------------------- | -------------------------------- |
+| `npm run dev`         | Start dev server                 |
+| `npm run build`       | Production build                 |
+| `npm run start`       | Start production server          |
+| `npm run verify`      | Run tests + lint:fix + typecheck |
+| `npm run test`        | Run tests once                   |
+| `npm run test:watch`  | Run tests in watch mode          |
+| `npm run db:generate` | Generate migrations from schema  |
+| `npm run db:migrate`  | Run pending migrations           |
+| `npm run db:push`     | Push schema directly (dev)       |
+| `npm run db:studio`   | Open Drizzle Studio              |
 
 Run `npm run verify` before submitting changes.
 

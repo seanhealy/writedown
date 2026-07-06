@@ -47,8 +47,10 @@ can clone, inspect, and take elsewhere at any time.
 - A merge/conflict-resolution UI (conflicts are surfaced, not resolved in-app).
 - Support for git hosts other than GitHub (the seam allows it later).
 - In-app repository creation (see [Repo Creation](#repo-creation)).
-- Rich configuration / preferences ("no options" is a feature).
-- A relational database (see [Storage Boundary](#storage-boundary)).
+- Rich configuration / preferences ("no options" is a feature) — beyond the two
+  curated settings (font + theme).
+- A content or identity database — the only database tenant is per-user settings
+  (see [Storage Boundary](#storage-boundary)).
 
 ## Architecture Overview
 
@@ -60,10 +62,11 @@ Browser — the editor
    │  (never talks to GitHub directly)
    ▼
 Next.js (App Router) on Vercel — serverless
-   ├─ Auth: GitHub App sign-in, encrypted JWT cookie session (no DB)
-   │     └─ session carries GitHub identity + tokens
+   ├─ Auth: GitHub App sign-in, encrypted JWT cookie session
+   │     └─ session carries GitHub identity + user access token
    ├─ Route handlers / server actions
-   └─ GitBackend (the seam): Octokit, GitHub installation token
+   ├─ GitBackend (the seam): Octokit, GitHub user access token
+   └─ SettingsRepository → database (per-user font + theme only)
           │
           ▼
       GitHub  ←  auth · content · project registry, all of it
@@ -83,25 +86,58 @@ separate auth provider plus a separate access token. A GitHub App provides both
 user identity and _permission-scoped_ repository access (the app literally
 cannot touch repositories the user did not grant).
 
-The flow is app-initiated and login-first, matching the experience of tools like
-Vercel:
+**One credential type everywhere: the GitHub user access token.** writedown is a
+stateless pass-through to GitHub — it mints no tokens of its own and stores no
+credentials server-side. Both the browser and headless agents authenticate with
+a GitHub _user access token_ obtained from the same App, and every GitHub call is
+made with that token. Because the token is gated by the installation, it
+physically cannot reach repositories the user did not grant.
+
+User authorization tokens are configured **not to expire** (a GitHub App
+setting), so there are no refresh tokens to store and no server-side token
+lifecycle to manage. Independent revocation comes from each surface holding its
+_own_ grant, not from any writedown-issued token.
+
+### Browser (UI)
+
+App-initiated and login-first, matching the experience of tools like Vercel:
 
 1. Landing page → "Sign in with GitHub".
 2. GitHub shows authorization + the native "select repositories" picker ("All
    repositories" or "Only select repositories").
 3. GitHub redirects back to writedown with an OAuth `code` and an
    `installation_id`.
-4. The `code` is exchanged for a user token (identity), stored in the encrypted
-   JWT cookie session.
-5. Repository content operations use a short-lived **installation token**
-   (regenerated server-side from the app's private key).
+4. The `code` is exchanged for a **user access token**, sealed in the encrypted
+   JWT cookie session (identity + the token itself, never exposed to client JS).
+5. All content and project-list operations use that user token directly.
 
 This relies on two GitHub App settings: app-initiated installation (via the
 app's install URL) and "Request user authorization (OAuth) during installation"
-(so identity and repo selection happen in one round trip).
+(so identity and repo selection happen in one round trip). The installation is
+still how projects are discovered
+(`GET /user/installations/{id}/repositories`) — writedown simply never mints
+installation tokens.
 
-Sessions are stateless: the encrypted JWT cookie carries identity. No session
-database is required.
+### Agent (MCP)
+
+Headless clients cannot use the browser cookie, so each agent holds its own
+GitHub user access token, acquired via GitHub's **OAuth Device Flow** against the
+same App:
+
+1. The agent requests a device + user code (`POST /login/device/code`).
+2. The user visits `github.com/login/device` and enters the short code.
+3. The agent polls for the user access token and stores it in its own local
+   config.
+4. The MCP server receives that token as a bearer credential and forwards calls
+   to GitHub — storing nothing.
+
+This is a **public-client** flow: no client secret lives on the agent side.
+Because the agent's token is a separate grant from the browser's, it can be
+revoked independently on GitHub.
+
+Sessions are stateless: the encrypted JWT cookie carries identity and the user
+token. No session database — and, for the MVP, no credential database — is
+required.
 
 > Note: exact GitHub App permissions, endpoints, and token semantics must be
 > confirmed against GitHub's current REST documentation before implementation.
@@ -209,18 +245,35 @@ Implementation notes:
 
 ## Storage Boundary
 
-The defining constraint: **content lives in git, nothing is duplicated into an
-app-owned database.**
+The defining constraint: **content and identity live in git, never duplicated
+into an app-owned database.** The database exists, but only for a narrow third
+category — per-user application settings that are neither content nor session.
+
+Three tenants, each with a strict remit:
 
 - **GitHub** — all content (markdown + assets), history, project registry, and
   identity source.
-- **Session** — encrypted JWT cookie (identity + tokens). No database.
+- **Session** — encrypted JWT cookie (identity + user access token). No session
+  database.
+- **Database** — per-user **settings only** (font + theme). Never content, never
+  identity, never a mirror of anything that lives in git.
 - **Client** — transient editor state only.
 
-The MVP therefore has **no relational database, no Neon, and no Clerk**. If a
-future feature genuinely needs app-owned relational data (sharing, analytics, a
-fast document index, cross-repo features), a database can be reintroduced at
-that point — it is an additive change, not a precondition.
+The settings are the deliberate, curated exception to "no options is a feature":
+choice of iA Writer face (Duo / Mono / Quattro) and light / dark / system theme,
+global to the user across every repo. They earn the database because they are
+per-user, cross-device, and belong to no single repo — a cookie would be
+per-device and a repo file has no owner. They are read server-side during SSR
+(the session already identifies the user) so the first paint renders the correct
+theme with no flash.
+
+The repository pattern from `AGENTS.md` applies: a single `SettingsRepository`
+keyed to the GitHub user id, UUID primary key, defined in `src/db/schema.ts`. No
+route or component touches `db` directly.
+
+If a further feature ever needs app-owned relational data (sharing, analytics, a
+fast document index), it is an additive change on the same database — not a
+precondition, and not a licence to widen this boundary casually.
 
 ## Repo Creation
 
@@ -244,15 +297,17 @@ Pure serverless, no persistent volumes:
 
 The scaffold ships with Drizzle ORM, a Neon (serverless Postgres) connection,
 and a repository pattern for database access; project documentation (`AGENTS.md`
-/ `CLAUDE.md`) is written around that stack. The architecture above removes the
-database from the MVP.
+/ `CLAUDE.md`) is written around that stack. The architecture above keeps that
+database, but narrows it to a single tenant — per-user settings (see
+[Storage Boundary](#storage-boundary)).
 
 Planned changes (to be made _after_ this spec is committed):
 
-- Remove Drizzle, `drizzle.config.ts`, `src/db/**`, and Neon usage.
-- Do not introduce Clerk; auth is the GitHub App.
-- Update `AGENTS.md` / `CLAUDE.md` to reflect the GitHub-only, database-free
-  architecture and the `GitBackend` seam.
+- Keep Drizzle + Neon, but use them **only** for the `SettingsRepository`. The
+  `src/db/**` scaffold stays; the schema starts empty until settings land.
+- Do not introduce Clerk; auth is the GitHub App with GitHub user access tokens.
+- Update `AGENTS.md` / `CLAUDE.md` to reflect the GitHub-first, settings-only
+  database boundary and the `GitBackend` seam.
 
 ## Open Questions & Future Work
 
@@ -267,11 +322,15 @@ Planned changes (to be made _after_ this spec is committed):
   (with `text.md` + `info.json` + `assets/`) automatically the first time an
   asset is attached.
 - **MCP server** — an MCP server that lets external clients read and edit notes.
-  Because it is headless, it cannot use the browser JWT-cookie session, so it
-  needs **persistent server-side credential storage** (MCP credential → GitHub
-  user/installation, plus a refresh token to mint installation tokens without a
-  browser round-trip). This is the first feature that genuinely reintroduces a
-  database; design the credential model before the storage.
+  It is a **stateless pass-through**: each agent gets its own GitHub user access
+  token via the OAuth **Device Flow** (see
+  [Authentication & Repo Access](#authentication--repo-access)) and presents it
+  as a bearer credential; the server forwards calls to GitHub and stores nothing.
+  No credential database is required for the MVP. A writedown-issued credential
+  store (opaque MCP token → GitHub access) only earns its place with later
+  features — provisioning agent access without the user handling GitHub tokens,
+  central in-app revocation, acting as the App's bot identity, or multi-user /
+  teams.
 - **Document index cache** — a database-backed index if listing from GitHub
   becomes slow at scale.
 - **Additional login providers** — Auth.js supports more if non-GitHub identity
